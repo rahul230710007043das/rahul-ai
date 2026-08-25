@@ -4,16 +4,6 @@ import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from database import (
-    init_database,
-    create_chat,
-    get_chats,
-    get_messages,
-    save_message,
-    update_chat_title,
-    delete_chat,
-)
-
 
 # ============================================================
 # ENVIRONMENT
@@ -54,278 +44,6 @@ st.set_page_config(
 
 
 # ============================================================
-# DATABASE
-# ============================================================
-
-init_database()
-
-
-# ============================================================
-# SESSION STATE
-# ============================================================
-
-if "chat_id" not in st.session_state:
-    st.session_state.chat_id = None
-
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-
-if "editing_chat" not in st.session_state:
-    st.session_state.editing_chat = None
-
-
-# ============================================================
-# DATABASE HELPERS
-# ============================================================
-
-def normalize_chat(chat):
-    """
-    Convert different possible database return formats
-    into:
-
-        {
-            "id": ...,
-            "title": ...
-        }
-    """
-
-    if isinstance(chat, dict):
-
-        chat_id = (
-            chat.get("id")
-            or chat.get("chat_id")
-            or chat.get("conversation_id")
-        )
-
-        title = (
-            chat.get("title")
-            or chat.get("name")
-            or "New chat"
-        )
-
-        return {
-            "id": chat_id,
-            "title": str(title),
-        }
-
-    # sqlite3.Row / mapping-like object
-    try:
-
-        keys = chat.keys()
-
-        chat_id = None
-        title = None
-
-        for key in ["id", "chat_id", "conversation_id"]:
-            if key in keys:
-                chat_id = chat[key]
-                break
-
-        for key in ["title", "name"]:
-            if key in keys:
-                title = chat[key]
-                break
-
-        if chat_id is not None:
-
-            return {
-                "id": chat_id,
-                "title": str(title or "New chat"),
-            }
-
-    except Exception:
-        pass
-
-    # Tuple/list fallback
-    if isinstance(chat, (tuple, list)):
-
-        if len(chat) >= 2:
-
-            return {
-                "id": chat[0],
-                "title": str(chat[1] or "New chat"),
-            }
-
-        if len(chat) == 1:
-
-            return {
-                "id": chat[0],
-                "title": "New chat",
-            }
-
-    return {
-        "id": None,
-        "title": "New chat",
-    }
-
-
-def normalize_message(message):
-    """
-    Convert different possible database message formats
-    into:
-
-        {
-            "role": ...,
-            "content": ...
-        }
-    """
-
-    if isinstance(message, dict):
-
-        role = message.get("role")
-        content = message.get("content")
-
-        return {
-            "role": role or "user",
-            "content": content or "",
-        }
-
-    # sqlite3.Row / mapping-like
-    try:
-
-        keys = message.keys()
-
-        role = None
-        content = None
-
-        if "role" in keys:
-            role = message["role"]
-
-        if "content" in keys:
-            content = message["content"]
-
-        if role is not None or content is not None:
-
-            return {
-                "role": role or "user",
-                "content": content or "",
-            }
-
-    except Exception:
-        pass
-
-    # Tuple/list fallback
-    if isinstance(message, (tuple, list)):
-
-        # Most likely:
-        # (id, chat_id, role, content, ...)
-        if len(message) >= 4:
-
-            return {
-                "role": message[2],
-                "content": message[3],
-            }
-
-        # Possible:
-        # (role, content)
-        if len(message) >= 2:
-
-            return {
-                "role": message[0],
-                "content": message[1],
-            }
-
-    return {
-        "role": "user",
-        "content": "",
-    }
-
-
-def load_chat(chat_id):
-    """
-    Load a conversation from the database.
-    """
-
-    try:
-
-        raw_messages = get_messages(chat_id)
-
-        messages = []
-
-        for message in raw_messages:
-
-            normalized = normalize_message(message)
-
-            if normalized["content"].strip():
-
-                messages.append(normalized)
-
-        st.session_state.chat_id = chat_id
-        st.session_state.messages = messages
-
-    except Exception as e:
-
-        st.error(f"Could not load chat: {e}")
-
-        st.session_state.chat_id = chat_id
-        st.session_state.messages = []
-
-
-def create_new_chat():
-    """
-    Create a new database conversation.
-    """
-
-    try:
-
-        new_chat_id = create_chat()
-
-        st.session_state.chat_id = new_chat_id
-        st.session_state.messages = []
-
-        st.rerun()
-
-    except Exception as e:
-
-        st.error(f"Could not create a new chat: {e}")
-
-
-# ============================================================
-# INITIAL CHAT
-# ============================================================
-
-if st.session_state.chat_id is None:
-
-    try:
-
-        existing_chats = get_chats()
-
-        if existing_chats:
-
-            normalized_chats = [
-                normalize_chat(chat)
-                for chat in existing_chats
-            ]
-
-            normalized_chats = [
-                chat
-                for chat in normalized_chats
-                if chat["id"] is not None
-            ]
-
-            if normalized_chats:
-
-                # Use the first/latest chat returned by database
-                first_chat = normalized_chats[0]
-
-                load_chat(first_chat["id"])
-
-            else:
-
-                create_new_chat()
-
-        else:
-
-            create_new_chat()
-
-    except Exception as e:
-
-        st.error(f"Could not initialize chats: {e}")
-
-        st.stop()
-
-
-# ============================================================
 # SYSTEM PROMPT
 # ============================================================
 
@@ -347,7 +65,7 @@ Behavior:
 - Use headings, bullet points and code blocks when appropriate.
 - Never reveal private chain-of-thought or hidden reasoning.
 - Give the user the final answer directly.
-- If the user asks for a long report, provide the actual report rather than discussing whether you should write it.
+- If the user asks for a long report, provide the actual report.
 - If the user asks for code, provide working code.
 """
 
@@ -360,9 +78,9 @@ st.markdown(
     """
     <style>
 
-    /* -------------------------------------------------------
+    /* ========================================================
        GLOBAL
-    ------------------------------------------------------- */
+       ======================================================== */
 
     .stApp {
         background-color: #212121;
@@ -381,9 +99,9 @@ st.markdown(
     }
 
 
-    /* -------------------------------------------------------
+    /* ========================================================
        SIDEBAR
-    ------------------------------------------------------- */
+       ======================================================== */
 
     section[data-testid="stSidebar"] {
         background-color: #171717;
@@ -420,9 +138,9 @@ st.markdown(
     }
 
 
-    /* -------------------------------------------------------
+    /* ========================================================
        MAIN TITLE
-    ------------------------------------------------------- */
+       ======================================================== */
 
     .main-title {
         text-align: center;
@@ -441,9 +159,9 @@ st.markdown(
     }
 
 
-    /* -------------------------------------------------------
-       WELCOME
-    ------------------------------------------------------- */
+    /* ========================================================
+       WELCOME SCREEN
+       ======================================================== */
 
     .welcome-container {
         text-align: center;
@@ -468,9 +186,9 @@ st.markdown(
     }
 
 
-    /* -------------------------------------------------------
+    /* ========================================================
        CHAT
-    ------------------------------------------------------- */
+       ======================================================== */
 
     [data-testid="stChatMessage"] {
         background-color: transparent;
@@ -485,9 +203,9 @@ st.markdown(
     }
 
 
-    /* -------------------------------------------------------
+    /* ========================================================
        CHAT INPUT
-    ------------------------------------------------------- */
+       ======================================================== */
 
     [data-testid="stChatInput"] {
         background-color: transparent;
@@ -508,9 +226,9 @@ st.markdown(
     }
 
 
-    /* -------------------------------------------------------
+    /* ========================================================
        FOOTER
-    ------------------------------------------------------- */
+       ======================================================== */
 
     .app-footer {
         text-align: center;
@@ -524,6 +242,104 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+# ============================================================
+# SESSION-ONLY CHAT STORAGE
+#
+# IMPORTANT:
+# We intentionally DO NOT use SQLite here.
+#
+# Every Streamlit browser session gets its own session_state.
+# Therefore users cannot see another user's conversations.
+# ============================================================
+
+if "chats" not in st.session_state:
+    st.session_state.chats = {}
+
+if "current_chat_id" not in st.session_state:
+    st.session_state.current_chat_id = None
+
+if "next_chat_id" not in st.session_state:
+    st.session_state.next_chat_id = 1
+
+
+# ============================================================
+# CHAT FUNCTIONS
+# ============================================================
+
+def create_new_chat():
+    """Create a new private chat for this browser session."""
+
+    chat_id = st.session_state.next_chat_id
+    st.session_state.next_chat_id += 1
+
+    st.session_state.chats[chat_id] = {
+        "title": "New Chat",
+        "messages": []
+    }
+
+    st.session_state.current_chat_id = chat_id
+
+
+def get_current_chat():
+    """Return the current session-only chat."""
+
+    chat_id = st.session_state.current_chat_id
+
+    if chat_id is None:
+        create_new_chat()
+        chat_id = st.session_state.current_chat_id
+
+    if chat_id not in st.session_state.chats:
+        create_new_chat()
+        chat_id = st.session_state.current_chat_id
+
+    return st.session_state.chats[chat_id]
+
+
+def switch_chat(chat_id):
+    """Switch to another chat belonging to this session."""
+
+    if chat_id in st.session_state.chats:
+        st.session_state.current_chat_id = chat_id
+
+
+def delete_current_chat():
+    """Delete the current chat."""
+
+    chat_id = st.session_state.current_chat_id
+
+    if chat_id in st.session_state.chats:
+        del st.session_state.chats[chat_id]
+
+    if st.session_state.chats:
+        newest_chat_id = next(iter(st.session_state.chats))
+        st.session_state.current_chat_id = newest_chat_id
+
+    else:
+        create_new_chat()
+
+
+def rename_current_chat(new_title):
+    """Rename current chat."""
+
+    chat_id = st.session_state.current_chat_id
+
+    if chat_id in st.session_state.chats:
+        st.session_state.chats[chat_id]["title"] = new_title
+
+
+# ============================================================
+# INITIAL CHAT
+# ============================================================
+
+if not st.session_state.chats:
+    create_new_chat()
+
+current_chat = get_current_chat()
+
+messages = current_chat["messages"]
 
 
 # ============================================================
@@ -548,6 +364,7 @@ with st.sidebar:
     ):
 
         create_new_chat()
+        st.rerun()
 
 
     st.divider()
@@ -563,44 +380,26 @@ with st.sidebar:
     )
 
 
-    try:
-
-        raw_chats = get_chats()
-
-        chats = [
-            normalize_chat(chat)
-            for chat in raw_chats
-        ]
-
-        chats = [
-            chat
-            for chat in chats
-            if chat["id"] is not None
-        ]
-
-    except Exception:
-
-        chats = []
+    chat_items = list(
+        st.session_state.chats.items()
+    )
 
 
-    if not chats:
+    if not chat_items:
 
         st.caption("No conversations yet.")
 
     else:
 
-        for chat in chats:
+        for chat_id, chat in chat_items:
 
-            chat_id = chat["id"]
             title = chat["title"]
 
             if not title.strip():
+                title = "New Chat"
 
-                title = "New chat"
 
-
-            # Current conversation indicator
-            if chat_id == st.session_state.chat_id:
+            if chat_id == st.session_state.current_chat_id:
 
                 label = f"●  {title}"
 
@@ -615,130 +414,70 @@ with st.sidebar:
                 use_container_width=True,
             ):
 
-                if chat_id != st.session_state.chat_id:
-
-                    load_chat(chat_id)
-
-                    st.rerun()
+                switch_chat(chat_id)
+                st.rerun()
 
 
     st.divider()
 
 
     # --------------------------------------------------------
-    # CHAT MANAGEMENT
+    # CHAT SETTINGS
     # --------------------------------------------------------
 
     with st.expander("Chat settings"):
 
-        current_chat = None
+        current_chat = get_current_chat()
 
-        for chat in chats:
-
-            if chat["id"] == st.session_state.chat_id:
-
-                current_chat = chat
-                break
+        st.caption(
+            f"Current chat: {current_chat['title']}"
+        )
 
 
-        if current_chat:
+        # ----------------------------------------------------
+        # RENAME
+        # ----------------------------------------------------
 
-            st.caption(
-                f"Current chat: {current_chat['title']}"
-            )
-
-
-            # -----------------------------------------------
-            # RENAME
-            # -----------------------------------------------
-
-            new_title = st.text_input(
-                "Rename chat",
-                value=current_chat["title"],
-                key=f"rename_{st.session_state.chat_id}",
-            )
+        new_title = st.text_input(
+            "Rename chat",
+            value=current_chat["title"],
+            key=f"rename_{st.session_state.current_chat_id}",
+        )
 
 
-            if st.button(
-                "Save name",
-                use_container_width=True,
-            ):
+        if st.button(
+            "Save name",
+            use_container_width=True,
+        ):
 
-                if new_title.strip():
+            if new_title.strip():
 
-                    try:
+                rename_current_chat(
+                    new_title.strip()
+                )
 
-                        update_chat_title(
-                            st.session_state.chat_id,
-                            new_title.strip(),
-                        )
+                st.success("Chat renamed.")
 
-                        st.success("Chat renamed.")
+                time.sleep(0.3)
 
-                        time.sleep(0.5)
-
-                        st.rerun()
-
-                    except Exception as e:
-
-                        st.error(
-                            f"Could not rename chat: {e}"
-                        )
+                st.rerun()
 
 
-            st.markdown("")
+        st.markdown("")
 
 
-            # -----------------------------------------------
-            # DELETE
-            # -----------------------------------------------
+        # ----------------------------------------------------
+        # DELETE
+        # ----------------------------------------------------
 
-            if st.button(
-                "🗑 Delete current chat",
-                use_container_width=True,
-            ):
+        if st.button(
+            "🗑 Delete current chat",
+            use_container_width=True,
+        ):
 
-                try:
+            delete_current_chat()
 
-                    delete_chat(
-                        st.session_state.chat_id
-                    )
-
-                    remaining_raw = get_chats()
-
-                    remaining = [
-                        normalize_chat(chat)
-                        for chat in remaining_raw
-                    ]
-
-                    remaining = [
-                        chat
-                        for chat in remaining
-                        if chat["id"] is not None
-                    ]
-
-
-                    if remaining:
-
-                        load_chat(
-                            remaining[0]["id"]
-                        )
-
-                    else:
-
-                        new_id = create_chat()
-
-                        st.session_state.chat_id = new_id
-                        st.session_state.messages = []
-
-
-                    st.rerun()
-
-                except Exception as e:
-
-                    st.error(
-                        f"Could not delete chat: {e}"
-                    )
+            st.rerun()
 
 
     st.divider()
@@ -753,6 +492,7 @@ with st.sidebar:
     st.caption(
         "Nemotron 3 Super 120B"
     )
+
 
     st.markdown("**Provider**")
 
@@ -789,38 +529,37 @@ st.markdown(
 # WELCOME SCREEN
 # ============================================================
 
-# IMPORTANT:
-# This only appears when the current chat has no messages.
+current_chat = get_current_chat()
+messages = current_chat["messages"]
 
-# ============================================================
-# WELCOME SCREEN
-# ============================================================
 
-if not st.session_state.messages:
+if not messages:
 
     st.markdown(
         '<div class="welcome-container">'
         '<div class="welcome-icon">🤖</div>'
-        '<div class="welcome-title">How can I help you today?</div>'
-        '<div class="welcome-text">Ask @Rahul-AI anything.</div>'
+        '<div class="welcome-title">'
+        'How can I help you today?'
+        '</div>'
+        '<div class="welcome-text">'
+        'Ask @Rahul-AI anything.'
+        '</div>'
         '</div>',
         unsafe_allow_html=True,
     )
+
 
 # ============================================================
 # DISPLAY MESSAGES
 # ============================================================
 
-for message in st.session_state.messages:
+for message in messages:
 
     role = message["role"]
 
     if role == "user":
-
         avatar = "👤"
-
     else:
-
         avatar = "🤖"
 
 
@@ -853,8 +592,16 @@ if prompt:
 
 
     if not prompt:
-
         st.stop()
+
+
+    # --------------------------------------------------------
+    # GET CURRENT CHAT
+    # --------------------------------------------------------
+
+    current_chat = get_current_chat()
+
+    messages = current_chat["messages"]
 
 
     # --------------------------------------------------------
@@ -867,56 +614,32 @@ if prompt:
     }
 
 
-    st.session_state.messages.append(
+    messages.append(
         user_message
     )
-
-
-    try:
-
-        save_message(
-            st.session_state.chat_id,
-            "user",
-            prompt,
-        )
-
-    except Exception as e:
-
-        st.warning(
-            f"Message could not be saved: {e}"
-        )
 
 
     # --------------------------------------------------------
     # AUTOMATIC CHAT TITLE
     # --------------------------------------------------------
 
-    # If this is the first user message,
-    # use it as the conversation title.
-
-    if len(st.session_state.messages) == 1:
+    if len(messages) == 1:
 
         title = prompt.replace(
             "\n",
-            " ",
+            " "
         ).strip()
 
 
         if len(title) > 40:
 
-            title = title[:40].rstrip() + "..."
-
-
-        try:
-
-            update_chat_title(
-                st.session_state.chat_id,
-                title,
+            title = (
+                title[:40].rstrip()
+                + "..."
             )
 
-        except Exception:
 
-            pass
+        current_chat["title"] = title
 
 
     # --------------------------------------------------------
@@ -947,9 +670,9 @@ if prompt:
 
         try:
 
-            # -----------------------------------------------
+            # ------------------------------------------------
             # BUILD MESSAGE HISTORY
-            # -----------------------------------------------
+            # ------------------------------------------------
 
             api_messages = [
                 {
@@ -960,20 +683,22 @@ if prompt:
 
 
             api_messages.extend(
-                st.session_state.messages
+                messages
             )
 
 
-            # -----------------------------------------------
+            # ------------------------------------------------
             # RETRY
-            # -----------------------------------------------
+            # ------------------------------------------------
 
             max_retries = 3
 
             stream = None
 
 
-            for attempt in range(max_retries):
+            for attempt in range(
+                max_retries
+            ):
 
                 try:
 
@@ -1004,21 +729,29 @@ if prompt:
 
 
                     temporary_error = (
-                        "overloaded" in error_text
-                        or "temporarily" in error_text
-                        or "503" in error_text
-                        or "502" in error_text
-                        or "429" in error_text
+
+                        "overloaded"
+                        in error_text
+
+                        or "temporarily"
+                        in error_text
+
+                        or "503"
+                        in error_text
+
+                        or "502"
+                        in error_text
+
+                        or "429"
+                        in error_text
                     )
 
 
                     if not temporary_error:
-
                         raise
 
 
                     if attempt == max_retries - 1:
-
                         raise
 
 
@@ -1039,14 +772,13 @@ if prompt:
                     response_placeholder.empty()
 
 
-            # -----------------------------------------------
+            # ------------------------------------------------
             # STREAM RESPONSE
-            # -----------------------------------------------
+            # ------------------------------------------------
 
             for chunk in stream:
 
                 if not chunk.choices:
-
                     continue
 
 
@@ -1068,9 +800,9 @@ if prompt:
                     )
 
 
-            # -----------------------------------------------
+            # ------------------------------------------------
             # EMPTY RESPONSE
-            # -----------------------------------------------
+            # ------------------------------------------------
 
             if not full_response.strip():
 
@@ -1080,36 +812,20 @@ if prompt:
                 )
 
 
-            # -----------------------------------------------
+            # ------------------------------------------------
             # FINAL RESPONSE
-            # -----------------------------------------------
+            # ------------------------------------------------
 
             response_placeholder.markdown(
                 full_response
             )
 
 
-            # -----------------------------------------------
-            # SAVE AI RESPONSE
-            # -----------------------------------------------
+            # ------------------------------------------------
+            # SAVE TO SESSION ONLY
+            # ------------------------------------------------
 
-            try:
-
-                save_message(
-                    st.session_state.chat_id,
-                    "assistant",
-                    full_response,
-                )
-
-            except Exception as e:
-
-                st.warning(
-                    f"Response could not be saved: {e}"
-                )
-
-
-            # Add assistant response to session
-            st.session_state.messages.append(
+            messages.append(
                 {
                     "role": "assistant",
                     "content": full_response,

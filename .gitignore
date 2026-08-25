@@ -2,4 +2,4 @@
 .venv/
 __pycache__/
 *.pyc
-*.db
+rahul_ai.db
